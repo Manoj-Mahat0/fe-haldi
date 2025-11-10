@@ -550,7 +550,7 @@ if (!order) {
             </button>
             <div>
               <h1 className="text-3xl font-bold text-gray-900 mb-2 dark:text-white">
-                Edit Order #{order.id}
+                Edit Order  #{order.id}
               </h1>
               <div className="flex items-center gap-6 text-sm text-gray-500 dark:text-gray-400">
                 <div className="flex items-center gap-2">

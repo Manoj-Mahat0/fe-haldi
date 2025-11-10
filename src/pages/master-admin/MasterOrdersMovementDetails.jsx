@@ -87,6 +87,11 @@ function getProductStock(p, stockMap = {}) {
   if (!p) return 0;
   // First check if we have stock data from the v2/stock endpoint
   if (stockMap[p.id] !== undefined) {
+    // If stockMap[p.id] is an object, return its totalQuantity
+    if (typeof stockMap[p.id] === 'object' && stockMap[p.id] !== null && 'totalQuantity' in stockMap[p.id]) {
+      return stockMap[p.id].totalQuantity;
+    }
+    // Otherwise, return as-is (legacy support)
     return stockMap[p.id];
   }
   // Fallback to existing stock fields
@@ -284,17 +289,43 @@ export default function AdminOrdersMovementDetails() {
           fetch(`${API_HOST}/api/v2/products/`, {
             method: 'GET',
             headers: {
-              'accept': 'application/json',
-              'Authorization': `Bearer ${token}`
+              'accept': 'application/json'
             }
-          }).then(res => res.json()),
+          }).then(async res => {
+            const data = await res.json();
+            console.log("[API Debug] Products response:", data);
+            // Transform the data to match our expected format
+            return Array.isArray(data) ? data.map(p => ({
+              id: p.id,
+              product_name: p.product_name,
+              sku: p.product_code,
+              mrp: p.mrp,
+              stocklevel_quantity: 0, // This will be updated from stock data
+              main_category: p.main_category,
+              weight: p.weight,
+              pcs_per_cb: p.pcs_per_cb,
+              cost_per_pcs_basic: p.cost_per_pcs_basic,
+              plant_name: p.plant_name,
+              created_at: p.created_at,
+              updated_at: p.updated_at,
+              details: {
+                gst_rate: p.gst_rate,
+                life_of_product_in_months: p.life_of_product_in_months,
+                pellet_size: p.pellet_size
+              }
+            })) : [];
+          }),
           fetch(`${API_HOST}/api/v2/stock/`, {
             method: 'GET',
             headers: {
-              'accept': 'application/json',
-              'Authorization': `Bearer ${token}`
+              'accept': 'application/json'
             }
-          }).then(res => res.json()),
+          }).then(async res => {
+            const data = await res.json();
+            console.log("[API Debug] Stock response:", data);
+            // Return the raw data, we'll process it in the stockMap memo
+            return Array.isArray(data) ? data : [];
+          }),
         ]);
         if (!mountedRef.current) return;
         setUsers(Array.isArray(usersData) ? usersData : []);
@@ -317,18 +348,40 @@ export default function AdminOrdersMovementDetails() {
     return () => { mountedRef.current = false; };
   }, [routeId, queryOrderId, token, refreshKey]);
 
-  // Create a map of product_id to total stock quantity
+  // Create a map of product_id to stock information including batches
   const stockMap = useMemo(() => {
     const map = {};
-    // Group stock entries by product_id and sum quantities
+    
+    // Group stock entries by product_id
     stockData.forEach(stock => {
-      if (stock.product_id) {
-        if (!map[stock.product_id]) {
-          map[stock.product_id] = 0;
-        }
-        map[stock.product_id] += Number(stock.quantity || 0);
+      if (!stock.product_id) return;
+      
+      if (!map[stock.product_id]) {
+        map[stock.product_id] = {
+          totalQuantity: 0,
+          batches: []
+        };
       }
+      
+      // Add the batch information
+      map[stock.product_id].batches.push({
+        id: stock.id,
+        quantity: Number(stock.quantity || 0),
+        manufacturing_date: stock.manufacturing_date,
+        expire_date: stock.expire_date,
+        notes: stock.notes,
+        date_of_entry: stock.date_of_entry
+      });
+      
+      // Update total quantity
+      map[stock.product_id].totalQuantity += Number(stock.quantity || 0);
     });
+    
+    // Sort batches by expiry date
+    Object.values(map).forEach(stockInfo => {
+      stockInfo.batches.sort((a, b) => new Date(a.expire_date) - new Date(b.expire_date));
+    });
+    
     return map;
   }, [stockData]);
 
@@ -636,15 +689,13 @@ if (!order) {
             </div>
 
             <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-2">
-              {Array.isArray(products) && products.length > 0 ? (
+                  {Array.isArray(products) && products.length > 0 ? (
                 products.map((p) => {
                   const pid = p.id;
                   const isExpanded = expandedProductId === pid;
-                  const stockQty = typeof p.stocklevel_quantity !== "undefined" ? p.stocklevel_quantity : getProductStock(p);
+                  const stockQty = stockMap[pid]?.totalQuantity ?? getProductStock(p, stockMap);
                   const batches = batchesMap[pid] ?? null;
-                  const initial = (p.name && p.name.charAt(0)) || "P";
-
-                  return (
+                  const initial = (p.name && p.name.charAt(0)) || "P";                      return (
                     <div key={pid} className="border border-gray-200 rounded-xl p-5 bg-gradient-to-r from-gray-50 to-white hover:shadow-md transition-all duration-200 dark:from-gray-800 dark:to-gray-800 dark:border-gray-700">
                       <div className="flex items-center justify-between gap-3 mb-4">
                         <div className="flex items-center gap-3 min-w-0">
@@ -654,19 +705,34 @@ if (!order) {
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            <div className="font-semibold text-gray-900 truncate text-lg dark:text-white">{p.name}</div>
-                            <div className="text-sm text-gray-500 dark:text-gray-400">ID: {pid} • SKU: {p.sku || 'N/A'}</div>
-                            {p.price && (
-                              <div className="text-sm font-medium text-green-600">₹{p.price}</div>
-                            )}
+                            <div className="font-semibold text-gray-900 truncate text-lg dark:text-white">
+                              {p.product_name}
+                              <span className="ml-2 px-2 py-0.5 bg-blue-100 text-blue-800 text-xs rounded-full dark:bg-blue-900 dark:text-blue-200">
+                                {p.main_category || 'No Category'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
+                              <span>ID: {pid}</span>
+                              <span>SKU: {p.product_code || 'N/A'}</span>
+                              <span>Plant: {p.plant_name || 'N/A'}</span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-4">
+                              <div className="text-sm font-medium text-green-600 dark:text-green-400">
+                                MRP: ₹{p.mrp || 0}
+                              </div>
+                              <div className="text-sm text-gray-500 dark:text-gray-400">
+                                {p.pcs_per_cb} pcs/box • {p.weight}
+                              </div>
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right">
+                        <div className="text-right flex flex-col items-end gap-2">
                           <StockIndicator stock={stockQty} size="md" />
+                          <div className="text-xs text-gray-500 dark:text-gray-400">
+                            GST: {p.details?.gst_rate || 0}%
+                          </div>
                         </div>
-                      </div>
-
-                      <button
+                      </div>                      <button
                         onClick={async () => {
                           if (isExpanded) {
                             setExpandedProductId(null);
@@ -683,45 +749,97 @@ if (!order) {
 
                       {isExpanded && (
                         <div className="mt-4 space-y-3">
-                          {batches === null ? (
+                          {stockMap[pid] ? (
+                            stockMap[pid].batches.length > 0 ? (
+                              <>
+                                <div className="text-sm font-medium text-gray-700 mb-2 dark:text-gray-300">
+                                  Total Stock: {stockQty} units across {stockMap[pid].batches.length} batches
+                                </div>
+                                {stockMap[pid].batches.map((batch) => {
+                                  const expiryDate = new Date(batch.expire_date);
+                                  const daysUntilExpiry = Math.ceil((expiryDate - new Date()) / (1000 * 60 * 60 * 24));
+                                  const isNearExpiry = daysUntilExpiry <= 30;
+                                  const isVeryNearExpiry = daysUntilExpiry <= 7;
+                                  
+                                  return (
+                                    <div 
+                                      key={batch.id} 
+                                      className={`bg-white rounded-xl p-4 border shadow-sm transition-all dark:bg-gray-800
+                                        ${isVeryNearExpiry 
+                                          ? 'border-red-200 bg-red-50 dark:border-red-700 dark:bg-red-900/30' 
+                                          : isNearExpiry
+                                            ? 'border-orange-200 bg-orange-50 dark:border-orange-700 dark:bg-orange-900/30'
+                                            : 'border-gray-100 dark:border-gray-700'
+                                        }`}
+                                    >
+                                      <div className="flex items-center justify-between mb-3">
+                                        <div className="font-semibold text-gray-900 dark:text-white">
+                                          Stock Entry #{batch.id}
+                                        </div>
+                                        <div className={`px-3 py-1 rounded-full text-sm font-semibold
+                                          ${isVeryNearExpiry 
+                                            ? 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200' 
+                                            : isNearExpiry
+                                              ? 'bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200'
+                                              : 'bg-blue-50 text-blue-700 dark:bg-blue-900 dark:text-blue-200'
+                                          }`}
+                                        >
+                                          Qty: {batch.quantity}
+                                        </div>
+                                      </div>
+                                      
+                                      <div className="grid grid-cols-2 gap-4 text-sm">
+                                        <div className="flex items-center gap-2">
+                                          <FiCalendar className={`w-4 h-4 ${
+                                            isVeryNearExpiry ? 'text-red-500' : isNearExpiry ? 'text-orange-500' : 'text-green-500'
+                                          }`} />
+                                          <div>
+                                            <div className="text-xs text-gray-500 dark:text-gray-400">Expires</div>
+                                            <div className="font-medium text-gray-900 dark:text-white">
+                                              {fmtDate(batch.expire_date)}
+                                            </div>
+                                            <div className={`text-xs mt-0.5 ${
+                                              isVeryNearExpiry ? 'text-red-600 dark:text-red-400' : 
+                                              isNearExpiry ? 'text-orange-600 dark:text-orange-400' : 
+                                              'text-green-600 dark:text-green-400'
+                                            }`}>
+                                              {daysUntilExpiry} days remaining
+                                            </div>
+                                          </div>
+                                        </div>
+                                        
+                                        <div className="flex items-center gap-2">
+                                          <FiClock className="w-4 h-4 text-blue-500" />
+                                          <div>
+                                            <div className="text-xs text-gray-500 dark:text-gray-400">Manufacturing Date</div>
+                                            <div className="font-medium text-gray-900 dark:text-white">
+                                              {fmtDate(batch.manufacturing_date)}
+                                            </div>
+                                          </div>
+                                        </div>
+                                        
+                                        {batch.notes && (
+                                          <div className="col-span-2 mt-2 text-sm text-gray-600 dark:text-gray-400">
+                                            <div className="text-xs text-gray-500 dark:text-gray-400">Notes</div>
+                                            <div className="font-medium">{batch.notes}</div>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </>
+                            ) : (
+                              <div className="text-center py-6 text-sm text-gray-500 dark:text-gray-400">
+                                <FiInfo className="w-5 h-5 mx-auto mb-2 text-gray-400" />
+                                No stock entries available for this product
+                              </div>
+                            )
+                          ) : (
                             <div className="flex items-center justify-center py-6 text-sm text-gray-500 dark:text-gray-400">
                               <div className="w-5 h-5 border-2 border-gray-300 border-t-blue-500 rounded-full animate-spin mr-2"></div>
-                              Loading batch information...
+                              Loading stock information...
                             </div>
-                          ) : batches.length === 0 ? (
-                            <div className="text-center py-6 text-sm text-gray-500 dark:text-gray-400">
-                              <FiInfo className="w-5 h-5 mx-auto mb-2 text-gray-400" />
-                              No batch data available for this product
-                            </div>
-                          ) : (
-                            batches.map((b) => (
-                              <div key={b.id ?? b.batch_no ?? `${pid}-${Math.random()}`} className="bg-white rounded-xl p-4 border border-gray-100 shadow-sm dark:bg-gray-800 dark:border-gray-700">
-                                <div className="flex items-center justify-between mb-3">
-                                  <div className="font-semibold text-gray-900 dark:text-white">
-                                    Batch: {b.batch_no || "N/A"}
-                                  </div>
-                                  <div className="px-3 py-1 bg-blue-50 text-blue-700 rounded-full text-sm font-semibold dark:bg-blue-900 dark:text-blue-200">
-                                    Qty: {b.quantity ?? "N/A"}
-                                  </div>
-                                </div>
-                                <div className="grid grid-cols-2 gap-3 text-sm text-gray-600 dark:text-gray-400">
-                                  <div className="flex items-center gap-2">
-                                    <FiCalendar className="w-4 h-4 text-red-500" />
-                                    <div>
-                                      <div className="text-xs text-gray-500 dark:text-gray-400">Expires</div>
-                                      <div className="font-medium">{fmtDate(b.expire_date)}</div>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <FiClock className="w-4 h-4 text-green-500" />
-                                    <div>
-                                      <div className="text-xs text-gray-500 dark:text-gray-400">Added</div>
-                                      <div className="font-medium">{fmtDate(b.added_at ?? b.added)}</div>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            ))
                           )}
                         </div>
                       )}
@@ -769,8 +887,7 @@ if (!order) {
                     const qty = getItemQty(it);
                     const unit = Number(it.unit_price ?? 0);
                     const subtotal = Number(it.subtotal ?? unit * qty);
-                    // Use the totalStock property we added
-                    const stock = prod ? prod.totalStock : 0;
+                    const stock = stockMap[it.product_id]?.totalQuantity ?? getProductStock(prod, stockMap);
                     const name = prod ? prod.name : `Product #${it.product_id}`;
                     const initial = (name && name.charAt(0)) || "P";
 

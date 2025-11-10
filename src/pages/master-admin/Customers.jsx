@@ -23,7 +23,7 @@ const ALL_ROLES = [
   { value: "admin", label: "Admin" },
   { value: "accountant", label: "Accountant" },
   { value: "vendor", label: "Customer" },
-  { value: "staff", label: "Staff" },
+  { value: "staff", label: "Warehouse" },
   { value: "driver", label: "Driver" },
   { value: "security", label: "Security" },
 ];
@@ -34,9 +34,9 @@ function UserCard({ user, onEdit, onBlock, onActivate, onDelete }) {
     <div>
       <div className="text-sm font-semibold text-gray-900 dark:text-gray-100">{user.name}</div>
       <div className="text-xs text-gray-500 dark:text-gray-400">{user.email}</div>
-      <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+      {/* <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
         Role: <span className="font-medium text-gray-800 dark:text-gray-200">{user.role}</span>
-      </div>
+      </div> */}
       <div className="text-xs mt-1">
         Status:{" "}
         {user.active ? (
@@ -163,7 +163,7 @@ export default function MasterAdminCustomers() {
       admin: filtered.filter((u) => u.role === "admin"),
       accountant: filtered.filter((u) => u.role === "accountant"),
       customer: filtered.filter((u) => u.role === "vendor"),
-      staff: filtered.filter((u) => u.role === "staff"),
+      warehouse: filtered.filter((u) => u.role === "staff"),
       driver: filtered.filter((u) => u.role === "driver"),
       security: filtered.filter((u) => u.role === "security"),
     };
@@ -328,7 +328,7 @@ export default function MasterAdminCustomers() {
         <Column title="Admins" list={grouped.admin} emptyMessage="No admins found." />
         <Column title="Accountants" list={grouped.accountant} emptyMessage="No accountants found." />
         <Column title="Customers" list={grouped.customer} emptyMessage="No customers found." />
-        <Column title="Staff" list={grouped.staff} emptyMessage="No staff found." />
+        <Column title="Warehouse" list={grouped.warehouse} emptyMessage="No warehouse staff found." />
         <Column title="Drivers" list={grouped.driver} emptyMessage="No drivers found." />
         <Column title="Security" list={grouped.security} emptyMessage="No security personnel found." />
       </div>

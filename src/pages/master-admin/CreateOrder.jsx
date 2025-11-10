@@ -323,14 +323,59 @@ export default function CreateOrder() {
         }
     }
 
-    // Fetch vehicles for order creation
+    // Fetch vehicles for order creation with driver assignments
     async function fetchVehicles() {
         try {
             setLoadingVehicles(true);
-            const data = await apiRequest("/vehicles/?me_only=true");
-            setVehicles(Array.isArray(data) ? data : []);
+            console.log('🚀 Fetching vehicles and drivers...');
+            
+            // Fetch both vehicles and drivers in parallel
+            const [vehiclesResponse, driversResponse] = await Promise.all([
+                authFetch("/vehicles/", { method: "GET" }),
+                authFetch("/v2/drivers/", { method: "GET" })
+            ]);
+
+            console.log('📦 Vehicles Response:', vehiclesResponse);
+            console.log('👥 Drivers Response:', driversResponse);
+
+            // Process vehicles data
+            let vehiclesList = [];
+            if (vehiclesResponse?.success && Array.isArray(vehiclesResponse.data)) {
+                vehiclesList = vehiclesResponse.data;
+            } else if (Array.isArray(vehiclesResponse)) {
+                vehiclesList = vehiclesResponse;
+            }
+
+            // Process drivers data
+            let driversList = [];
+            if (driversResponse?.success && driversResponse?.data?.drivers) {
+                driversList = driversResponse.data.drivers;
+            }
+
+            // Merge vehicle and driver information
+            const vehiclesWithDrivers = vehiclesList.map(vehicle => {
+                const assignedDriver = driversList.find(d => 
+                    d.assigned_vehicle_id === vehicle.id || 
+                    d.id === vehicle.driver_id ||
+                    d.id === vehicle.assigned_to
+                );
+
+                return {
+                    ...vehicle,
+                    driver: assignedDriver ? {
+                        id: assignedDriver.id,
+                        name: assignedDriver.name,
+                        phone: assignedDriver.phone,
+                        email: assignedDriver.email
+                    } : null
+                };
+            });
+
+            console.log('🔄 Vehicles with driver assignments:', vehiclesWithDrivers);
+            setVehicles(vehiclesWithDrivers);
+
         } catch (err) {
-            console.error("fetch vehicles error", err);
+            console.error("❌ fetch vehicles error", err);
             toast(err.message || "Failed to load vehicles", "error");
             setVehicles([]);
         } finally {
@@ -702,13 +747,29 @@ export default function CreateOrder() {
                                     disabled={loadingVehicles}
                                     className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                                 >
-                                    <option value="">No Vehicle</option>
+                                    <option value="">Select Vehicle</option>
                                     {vehicles.map(vehicle => (
-                                        <option key={vehicle.id} value={vehicle.id} className="text-sm">
-                                            {vehicle.vehicle_number}
+                                        <option 
+                                            key={vehicle.id} 
+                                            value={vehicle.id} 
+                                            className="text-sm"
+                                        >
+                                            {vehicle.vehicle_number} 
+                                            {vehicle.driver ? ` - ${vehicle.driver.name}` : ' (No Driver)'}
                                         </option>
                                     ))}
                                 </select>
+                                {orderForm.vehicle_id && vehicles.find(v => v.id == orderForm.vehicle_id)?.driver && (
+                                    <div className="mt-1 px-2 py-1 bg-blue-50 dark:bg-blue-900/20 rounded text-xs">
+                                        <div className="flex items-center gap-1 text-blue-700 dark:text-blue-300">
+                                            <FiUser className="w-3 h-3" />
+                                            Driver: {vehicles.find(v => v.id == orderForm.vehicle_id)?.driver?.name}
+                                        </div>
+                                        <div className="text-blue-600 dark:text-blue-400">
+                                            {vehicles.find(v => v.id == orderForm.vehicle_id)?.driver?.phone}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                             {/* Shipping Address */}
                             <div className="bg-gray-50 rounded-lg p-3 border border-gray-200 dark:bg-gray-900 dark:border-gray-700">

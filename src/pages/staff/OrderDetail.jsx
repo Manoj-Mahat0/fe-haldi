@@ -160,8 +160,12 @@ export default function OrderDetail() {
   // data
   const [order, setOrder] = useState(null);
   const [products, setProducts] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [loadingOrder, setLoadingOrder] = useState(true);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [loadingVehicles, setLoadingVehicles] = useState(true);
+  const [loadingCustomers, setLoadingCustomers] = useState(true);
 
   // left UI
   const [productSearch, setProductSearch] = useState("");
@@ -201,7 +205,7 @@ export default function OrderDetail() {
     (async () => {
       try {
         setLoadingOrder(true);
-        const data = await apiRequest(`/new-orders/${id}`);
+        const data = await apiRequest(`/v2/orders/${id}`);
         if (!mountedRef.current) return;
         setOrder(data);
         console.debug("Loaded order items:", data?.items);
@@ -217,20 +221,39 @@ export default function OrderDetail() {
     };
   }, [id, token]);
 
-  // load products
+  // load products and stock
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         setLoadingProducts(true);
-        let data = [];
-        try {
-          data = await apiRequest("/products-with-stock/products");
-        } catch (e) {
-          data = await apiRequest("/products");
-        }
+        // Get products and stock in parallel
+        const [productsData, stockData] = await Promise.all([
+          apiRequest("/v2/products/"),
+          apiRequest("/v2/stock/")
+        ]);
+
         if (cancelled) return;
-        setProducts(Array.isArray(data) ? data : []);
+
+        // Create a map of product_id to total stock quantity
+        const stockMap = {};
+        (stockData || []).forEach(stock => {
+          if (!stockMap[stock.product_id]) {
+            stockMap[stock.product_id] = 0;
+          }
+          stockMap[stock.product_id] += Number(stock.quantity || 0);
+        });
+
+        // Combine product data with stock quantities
+        const productsWithStock = (productsData || []).map(product => ({
+          ...product,
+          stocklevel_quantity: stockMap[product.id] || 0,
+          name: product.product_name, // Map product_name to name for compatibility
+          price: product.mrp, // Map mrp to price for compatibility
+          sku: product.product_code // Map product_code to sku for compatibility
+        }));
+
+        setProducts(productsWithStock);
       } catch (err) {
         console.error("load products", err);
         toast(err.message || "Failed to load products", "error");
@@ -243,6 +266,67 @@ export default function OrderDetail() {
       cancelled = true;
     };
   }, [token]);
+
+  // load vehicles
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoadingVehicles(true);
+        const data = await apiRequest("/vehicles/?me_only=false");
+        if (cancelled) return;
+        setVehicles(Array.isArray(data) ? data : []);
+      } catch (err) {
+        console.error("load vehicles", err);
+        toast(err.message || "Failed to load vehicles", "error");
+        setVehicles([]);
+      } finally {
+        if (!cancelled) setLoadingVehicles(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  // load customers
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoadingCustomers(true);
+        const data = await apiRequest("/customers/");
+        if (cancelled) return;
+        setCustomers(Array.isArray(data) ? data : []);
+      } catch (err) {
+        console.error("load customers", err);
+        toast(err.message || "Failed to load customers", "error");
+        setCustomers([]);
+      } finally {
+        if (!cancelled) setLoadingCustomers(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  // Memo for quick lookups
+  const customersMap = useMemo(() => {
+    const map = {};
+    customers.forEach(c => {
+      map[c.id] = c;
+    });
+    return map;
+  }, [customers]);
+
+  const vehiclesMap = useMemo(() => {
+    const map = {};
+    vehicles.forEach(v => {
+      map[v.id] = v;
+    });
+    return map;
+  }, [vehicles]);
 
   const productsMap = useMemo(() => {
     const m = {};
@@ -271,8 +355,22 @@ export default function OrderDetail() {
     if (batchesMap[productId]) return;
     setProdLoadingBatches((p) => ({ ...p, [productId]: true }));
     try {
-      const data = await apiRequest(`/products-with-stock/stock/batches/${productId}`);
-      setBatchesMap((m) => ({ ...m, [productId]: Array.isArray(data) ? data : [data] }));
+      // Get stock entries for this product from v2/stock
+      const stockData = await apiRequest(`/v2/stock/`);
+      // Filter stock entries for this product and format them as batches
+      const productBatches = (stockData || [])
+        .filter(stock => stock.product_id === productId)
+        .map(stock => ({
+          id: stock.id,
+          batch_no: stock.id.toString(), // Use stock ID as batch number
+          quantity: stock.quantity,
+          expire_date: stock.expire_date,
+          added_at: stock.date_of_entry,
+          manufacturing_date: stock.manufacturing_date,
+          notes: stock.notes
+        }));
+      
+      setBatchesMap((m) => ({ ...m, [productId]: productBatches }));
     } catch (err) {
       console.warn("batches fetch", err);
       setBatchesMap((m) => ({ ...m, [productId]: [] }));
@@ -394,7 +492,7 @@ export default function OrderDetail() {
         status: "Processing",
       };
 
-      const res = await apiRequest(`/new-orders/${order.id}`, {
+      const res = await apiRequest(`/v2/orders/${order.id}`, {
         method: "PATCH",
         body: payload,
       });
@@ -653,7 +751,6 @@ export default function OrderDetail() {
                               {batchesMap[pid].map((b) => (
                                 <div key={b.id ?? b.batch_no} className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-900/30">
                                   <div className="flex items-center justify-between">
-                                    <div className="font-medium text-indigo-900 dark:text-indigo-200">Batch: {b.batch_no || "N/A"}</div>
                                     <div className="text-sm text-indigo-800 dark:text-indigo-100 font-semibold">Qty: {b.quantity ?? "N/A"}</div>
                                   </div>
                                   <div className="mt-1 text-xs text-gray-600 dark:text-gray-300 flex gap-4">
@@ -804,25 +901,103 @@ export default function OrderDetail() {
             {/* Customer / Shipping / Vehicle */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-gray-100 dark:border-slate-700 p-6 grid grid-cols-1 md:grid-cols-3 gap-4 items-start transition-colors">
               <div className="col-span-2">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-lg bg-blue-50 dark:bg-blue-900/20 flex items-center justify-center text-blue-600 dark:text-blue-300">
-                    <FiUser />
+                {loadingCustomers ? (
+                  <div className="animate-pulse space-y-4">
+                    <div className="h-10 bg-gray-200 dark:bg-slate-700 rounded-lg w-3/4"></div>
+                    <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded w-1/2"></div>
                   </div>
-                  <div>
-                    <div className="font-semibold text-gray-900 dark:text-gray-100">{order.customer_name || "—"}</div>
-                    <div className="text-sm text-gray-500 dark:text-gray-300">{order.customer_email || order.customer_phone || "—"}</div>
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const customer = order.vendor_id ? customersMap[order.vendor_id] : null;
+                      return (
+                        <>
+                          <div className="flex items-center gap-3 mb-3">
+                            <div className="w-10 h-10 rounded-lg bg-blue-50 dark:bg-blue-900/20 flex items-center justify-center text-blue-600 dark:text-blue-300">
+                              <FiUser />
+                            </div>
+                            <div>
+                              <div className="font-semibold text-gray-900 dark:text-gray-100">
+                                {customer ? customer.db_name : `Customer #${order.vendor_id}`}
+                              </div>
+                              <div className="text-sm text-gray-500 dark:text-gray-300">
+                                {customer ? customer.db_category : "—"}
+                              </div>
+                            </div>
+                          </div>
 
-                <div className="mt-2">
-                  <div className="text-xs text-gray-500 dark:text-gray-300">Shipping Address</div>
-                  <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">{order.shipping_address || "—"}</div>
-                </div>
+                          {customer && (
+                            <>
+                              <div className="grid grid-cols-2 gap-4 mt-4">
+                                <div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300">Owner</div>
+                                  <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                                    {customer.owner_name}
+                                  </div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300 mt-1 flex items-center gap-1">
+                                    <FiPhone /> {customer.owner_contact}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300">Sales Officer</div>
+                                  <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                                    {customer.so_name}
+                                  </div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300 mt-1">
+                                    {customer.so_contact}
+                                  </div>
+                                </div>
+                              </div>
 
-                <div className="mt-4">
-                  <div className="text-xs text-gray-500 dark:text-gray-300">Order Notes</div>
-                  <div className="text-sm text-gray-700 dark:text-gray-200">{order.notes || "-"}</div>
-                </div>
+                              <div className="mt-4">
+                                <div className="text-xs text-gray-500 dark:text-gray-300">Location & Details</div>
+                                <div className="text-sm text-gray-800 dark:text-gray-100 mt-1">
+                                  <div className="font-medium">{customer.area}</div>
+                                  <div>{customer.address}</div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300 mt-1">
+                                    {customer.state} - {customer.pin}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-4 grid grid-cols-2 gap-4">
+                                <div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300">Payment Terms</div>
+                                  <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                                    {customer.payment_terms}
+                                  </div>
+                                  {customer.cd === "YES" && (
+                                    <div className="text-xs text-green-600 dark:text-green-400">
+                                      CD: {customer.cd_percentage}%
+                                    </div>
+                                  )}
+                                </div>
+                                <div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-300">Preferred Days</div>
+                                  <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                                    {customer.pdp}
+                                  </div>
+                                </div>
+                              </div>
+                            </>
+                          )}
+
+                          <div className="mt-4">
+                            <div className="text-xs text-gray-500 dark:text-gray-300">Shipping Address</div>
+                            <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                              {order.shipping_address || customer?.address || "—"}
+                            </div>
+                          </div>
+
+                          <div className="mt-4">
+                            <div className="text-xs text-gray-500 dark:text-gray-300">Order Notes</div>
+                            <div className="text-sm text-gray-700 dark:text-gray-200">{order.notes || "-"}</div>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </>
+                )}
               </div>
 
               <div className="col-span-1">
@@ -843,17 +1018,56 @@ export default function OrderDetail() {
                   </div>
                 </div>
 
-                <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
-                  {order.vehicle_id ? `Vehicle #${order.vehicle_id}` : "Not assigned"}
-                </div>
-                {order.driver_name && <div className="text-sm text-gray-700 dark:text-gray-200 mt-1">{order.driver_name}</div>}
-                {order.driver_mobile && <div className="text-xs text-gray-500 dark:text-gray-300 mt-1 flex items-center gap-2"><FiPhone /> {order.driver_mobile}</div>}
-                {order.vehicle_details && <div className="mt-2 text-xs text-gray-600 dark:text-gray-300">{order.vehicle_details}</div>}
-
-                {(order.vehicle_lat || order.vehicle_lng) && (
-                  <div className="mt-3 text-xs text-gray-500 dark:text-gray-300 flex items-center gap-2">
-                    <FiMapPin /> {order.vehicle_lat ?? "-"}, {order.vehicle_lng ?? "-"}
+                {loadingVehicles ? (
+                  <div className="animate-pulse">
+                    <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded w-3/4 mb-2"></div>
+                    <div className="h-4 bg-gray-200 dark:bg-slate-700 rounded w-1/2"></div>
                   </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const vehicle = order.vehicle_id ? vehiclesMap[order.vehicle_id] : null;
+                      return (
+                        <>
+                          <div className="text-sm text-gray-800 dark:text-gray-100 font-medium">
+                            {vehicle ? (
+                              <>
+                                Vehicle #{vehicle.id} - {vehicle.vehicle_number}
+                                <div className="mt-1 text-xs font-normal text-gray-600 dark:text-gray-400">
+                                  Capacity: {vehicle.capacity_weight} {vehicle.capacity_unit}
+                                </div>
+                              </>
+                            ) : (
+                              "Not assigned"
+                            )}
+                          </div>
+                          
+                          {vehicle && (
+                            <>
+                              <div className="text-sm text-gray-700 dark:text-gray-200 mt-2">
+                                Driver: {vehicle.details || "Not specified"}
+                              </div>
+                              {vehicle.driver_mobile && (
+                                <div className="text-xs text-gray-500 dark:text-gray-300 mt-1 flex items-center gap-2">
+                                  <FiPhone /> {vehicle.driver_mobile}
+                                </div>
+                              )}
+                              <div className="mt-2 text-xs text-gray-600 dark:text-gray-300 flex flex-col gap-1">
+                                <div>Status: {vehicle.active ? 'Active' : 'Inactive'}</div>
+                                <div>Last updated: {fmtDate(vehicle.updated_at)}</div>
+                              </div>
+                            </>
+                          )}
+                          
+                          {vehicle && (vehicle.lat || vehicle.lng) && (
+                            <div className="mt-3 text-xs text-gray-500 dark:text-gray-300 flex items-center gap-2">
+                              <FiMapPin /> {vehicle.lat ?? "-"}, {vehicle.lng ?? "-"}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </>
                 )}
               </div>
             </div>

@@ -92,10 +92,23 @@ export default function MasterAdminVehicles() {
   const fetchVehicles = useCallback(async () => {
     setLoadingVehicles(true);
     try {
-      const response = await authFetch("/vehicles/?me_only=true", { method: "GET" });
-      setVehicles(Array.isArray(response) ? response : []);
+      console.log('🚀 Fetching vehicles...');
+      // First try to fetch all vehicles
+      const response = await authFetch("/vehicles/", { method: "GET" });
+      console.log('📦 All Vehicles API Response:', response);
+      
+      // If we get a successful response with vehicles
+      if (response?.success && Array.isArray(response?.data)) {
+        setVehicles(response.data);
+      } else if (Array.isArray(response)) {
+        // Handle case where response is direct array
+        setVehicles(response);
+      } else {
+        console.log('⚠️ No vehicles found in response:', response);
+        setVehicles([]);
+      }
     } catch (error) {
-      console.error("Failed to fetch vehicles:", error);
+      console.error("❌ Failed to fetch vehicles:", error);
       toast("Failed to load vehicles", "error");
     } finally {
       setLoadingVehicles(false);
@@ -105,14 +118,24 @@ export default function MasterAdminVehicles() {
   const fetchDrivers = useCallback(async () => {
     setLoadingDrivers(true);
     try {
+      console.log('👥 Fetching drivers...');
       const response = await authFetch("/v2/drivers/", { method: "GET" });
+      console.log('🚗 Drivers API Response:', response);
+      
       if (response?.success && response?.data?.drivers) {
-        setDrivers(response.data.drivers);
+        // Ensure we have the latest assigned_vehicle_id for each driver
+        const driversWithAssignments = response.data.drivers.map(driver => ({
+          ...driver,
+          assigned_vehicle_id: driver.assigned_vehicle_id || null // Ensure the field exists
+        }));
+        console.log('🔄 Processed drivers with assignments:', driversWithAssignments);
+        setDrivers(driversWithAssignments);
       } else {
+        console.log('⚠️ No drivers data in response, setting empty array');
         setDrivers([]);
       }
     } catch (error) {
-      console.error("Failed to fetch drivers:", error);
+      console.error("❌ Failed to fetch drivers:", error);
       toast("Failed to load drivers", "error");
     } finally {
       setLoadingDrivers(false);
@@ -184,15 +207,18 @@ export default function MasterAdminVehicles() {
 
   const handleUpdateVehicle = async (vehicleId, updates) => {
     try {
-      await authFetch(`/vehicles/${vehicleId}`, {
+      console.log('🔄 Updating vehicle:', { vehicleId, updates });
+      
+      const response = await authFetch(`/vehicles/${vehicleId}`, {
         method: "PATCH",
         body: JSON.stringify(updates)
       });
       
+      console.log('✅ Vehicle update response:', response);
       toast("Vehicle updated successfully", "success");
       fetchVehicles();
     } catch (error) {
-      console.error("Failed to update vehicle:", error);
+      console.error("❌ Failed to update vehicle:", error);
       toast(error?.message || "Failed to update vehicle", "error");
     }
   };
@@ -219,22 +245,110 @@ export default function MasterAdminVehicles() {
         return;
       }
 
-      const response = await authFetch(`/v2/drivers/${assignmentForm.driver_id}/assign-vehicle`, {
-        method: "POST",
+      console.log('🔗 Assigning vehicle to driver:', {
+        driverId: assignmentForm.driver_id,
+        vehicleId: assignmentForm.vehicle_id
+      });
+
+      // Get selected driver and vehicle details
+      const selectedVehicle = vehicles.find(v => v.id === assignmentForm.vehicle_id);
+      const selectedDriver = drivers.find(d => d.id === assignmentForm.driver_id);
+      
+      if (!selectedVehicle || !selectedDriver) {
+        toast("Vehicle or driver not found", "error");
+        return;
+      }
+
+      console.log('📝 Selected Details:', { 
+        vehicle: selectedVehicle,
+        driver: selectedDriver
+      });
+
+      // Step 1: Update vehicle with driver information
+      const vehicleUpdateResponse = await authFetch(`/vehicles/${assignmentForm.vehicle_id}`, {
+        method: "PATCH",
         body: JSON.stringify({
-          vehicle_id: assignmentForm.vehicle_id
+          driver_id: selectedDriver.id,
+          driver_mobile: selectedDriver.phone,
+          assigned_to: selectedDriver.id, // Additional field to track assignment
+          active: true // Ensure vehicle remains active
         })
       });
 
+      console.log('✅ Vehicle Update Response:', vehicleUpdateResponse);
+
+      if (!vehicleUpdateResponse?.success && !vehicleUpdateResponse?.id) {
+        throw new Error('Failed to update vehicle');
+      }
+
+      // Step 2: Assign vehicle to driver
+      const response = await authFetch(`/v2/drivers/${assignmentForm.driver_id}/assign-vehicle`, {
+        method: "POST",
+        body: JSON.stringify({
+          vehicle_id: selectedVehicle.id,
+          vehicle_number: selectedVehicle.vehicle_number,
+          details: selectedVehicle.details
+        })
+      });
+
+      console.log('✅ Assignment API Response:', response);
+
       if (response?.success) {
+        // Update local state without modifying vehicle data
+        const updatedDrivers = drivers.map(d => {
+          if (d.id === assignmentForm.driver_id) {
+            // Assign vehicle to the selected driver
+            return { 
+              ...d, 
+              assigned_vehicle_id: assignmentForm.vehicle_id,
+              vehicle_details: selectedVehicle
+            };
+          } else if (d.assigned_vehicle_id === assignmentForm.vehicle_id) {
+            // Remove assignment from any other driver that might have had this vehicle
+            return { 
+              ...d, 
+              assigned_vehicle_id: null,
+              vehicle_details: null
+            };
+          }
+          return d;
+        });
+
+        setDrivers(updatedDrivers);
+
+        // Keep the vehicles state intact but update driver assignment
+        const updatedVehicles = vehicles.map(v => {
+          if (v.id === assignmentForm.vehicle_id) {
+            return {
+              ...v,
+              driver_id: assignmentForm.driver_id
+            };
+          }
+          return v;
+        });
+        setVehicles(updatedVehicles);
+
+        console.log('🔄 Updated states:', {
+          drivers: updatedDrivers,
+          vehicles: updatedVehicles
+        });
+
         toast("Vehicle assigned to driver successfully", "success");
-        fetchVehicles();
-        fetchDrivers();
         setShowAssignModal(false);
         resetAssignmentForm();
+
+        // Refresh data after a short delay to ensure server state is updated
+        setTimeout(async () => {
+          console.log('🔄 Refreshing data from server...');
+          await Promise.all([fetchVehicles(), fetchDrivers()]);
+          console.log('✅ Data refresh complete');
+        }, 1000);
+      } else {
+        console.log('⚠️ Assignment response was not successful:', response);
+        toast("Failed to assign vehicle", "error");
       }
     } catch (error) {
-      console.error("Failed to assign vehicle:", error);
+      console.error("❌ Failed to assign vehicle:", error);
       toast(error?.message || "Failed to assign vehicle", "error");
     }
   };
@@ -1780,7 +1894,12 @@ function AssignVehicleForm({ vehicles, drivers, form, setForm, onSubmit, onCance
 
 // Detail Components (Compact versions)
 function VehicleDetails({ vehicle, drivers, onClose, onUpdate }) {
-  const assignedDriver = drivers.find(d => d.assigned_vehicle_id === vehicle.id);
+  // Check multiple ways a driver might be assigned to a vehicle
+  const assignedDriver = drivers.find(d => 
+    d.assigned_vehicle_id === vehicle.id || 
+    d.id === vehicle.driver_id ||
+    d.id === vehicle.assigned_to
+  );
   
   return (
     <div className="p-4">

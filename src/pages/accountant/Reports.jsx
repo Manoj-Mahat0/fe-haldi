@@ -104,7 +104,7 @@ export default function AccountantReports() {
     (async () => {
       setLoadingOrders(true);
       try {
-        const data = await apiRequest("/new-orders/?limit=2000", { method: "GET" });
+        const data = await apiRequest("/v2/orders/", { method: "GET" });
         if (!mounted) return;
         setOrders(Array.isArray(data) ? data : []);
       } catch (err) {
@@ -144,7 +144,7 @@ export default function AccountantReports() {
     (async () => {
       setLoadingProducts(true);
       try {
-        const data = await apiRequest("/products/", { method: "GET" });
+        const data = await apiRequest("/v2/products/", { method: "GET" });
         if (!mounted) return;
         setProducts(Array.isArray(data) ? data : []);
       } catch (err) {
@@ -170,8 +170,8 @@ export default function AccountantReports() {
     return m;
   }, [products]);
 
-  // only processing orders (case-insensitive)
-  const processingOrders = useMemo(() => (orders || []).filter(o => String(o.status || "").toLowerCase() === "processing"), [orders]);
+  // only Processing orders (case-sensitive)
+  const processingOrders = useMemo(() => (orders || []).filter(o => String(o.status || "") === "Processing"), [orders]);
 
   // filter/search
   const filtered = useMemo(() => {
@@ -210,11 +210,12 @@ export default function AccountantReports() {
         item_id: it.id,
         product_id: it.product_id,
         sku: p.sku ?? null,
-        description: p.name ?? `Product #${it.product_id}`,
+        description: p.product_name ?? `Product #${it.product_id}`,
         qty,
         unit_price: unitPrice,
         subtotal,
         gst_rate: p.gst_rate ?? null,
+        product_code: p.product_code ?? null,
         notes: it.notes ?? ""
       };
     });
@@ -372,8 +373,8 @@ export default function AccountantReports() {
                           const unitPrice = Number(it.unit_price ?? p.price ?? 0);
                           return (
                             <div key={it.id} className="min-w-[180px] bg-gray-50 dark:bg-slate-700 border border-gray-100 dark:border-slate-700 rounded-lg p-3 transition-colors">
-                              <div className="font-medium text-sm truncate text-gray-900 dark:text-gray-100">{p.name ?? `Product #${it.product_id}`}</div>
-                              <div className="text-xs text-gray-500 dark:text-gray-300 mt-1">SKU: {p.sku ?? "-"}</div>
+                              <div className="font-medium text-sm truncate text-gray-900 dark:text-gray-100">{p.product_name ?? `Product #${it.product_id}`}</div>
+                              <div className="text-xs text-gray-500 dark:text-gray-300 mt-1">Code: {p.product_code ?? "-"}</div>
                               <div className="text-xs text-gray-500 dark:text-gray-300 mt-1">GST: <span className="font-semibold">{p.gst_rate ?? "—"}%</span></div>
                               <div className="text-sm font-semibold mt-2 text-gray-900 dark:text-gray-100">{it.qty} × {fmtCurrency(unitPrice)}</div>
                               <div className="text-xs text-gray-400 dark:text-gray-300 mt-1">{fmtCurrency(it.subtotal ?? (unitPrice * (Number(it.qty)||0)))}</div>
@@ -395,8 +396,13 @@ export default function AccountantReports() {
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button onClick={() => openInvoiceModal(o)} className="px-3 py-1 bg-indigo-600 text-white rounded-lg text-sm">Invoice</button>
-                      <button onClick={() => navigate(`/staff/orders/${o.id}`)} className="px-3 py-1 border rounded-lg text-sm bg-white dark:bg-slate-700">Details</button>
+                      <button 
+                        onClick={() => openInvoiceModal(o)} 
+                        className="px-4 py-1.5 bg-indigo-600 text-white rounded-lg text-sm hover:bg-indigo-700 transition-colors flex items-center gap-2"
+                      >
+                        <FiDownload className="w-4 h-4" />
+                        Generate Invoice
+                      </button>
                     </div>
                   </div>
                 </div>

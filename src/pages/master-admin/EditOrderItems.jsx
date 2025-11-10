@@ -130,13 +130,13 @@ export default function AdminEditOrderItems() {
     const [batchesMap, setBatchesMap] = useState({});
     const [productSearch, setProductSearch] = useState("");
 
-    // Vehicle selection state
-    const [vehicles, setVehicles] = useState([]);
-    const [selectedVehicle, setSelectedVehicle] = useState(null);
-    const [confirmNotes, setConfirmNotes] = useState("");
-    const [loadingVehicles, setLoadingVehicles] = useState(false);
-    const [confirming, setConfirming] = useState(false);
-
+  // Vehicle selection state
+  const [vehicles, setVehicles] = useState([]);
+  const [drivers, setDrivers] = useState([]);
+  const [selectedVehicle, setSelectedVehicle] = useState(null);
+  const [confirmNotes, setConfirmNotes] = useState("");
+  const [loadingVehicles, setLoadingVehicles] = useState(false);
+  const [confirming, setConfirming] = useState(false);
     // --- API helper ---
     async function apiRequest(path, opts = {}) {
         // For GET requests that need authentication, use authFetch
@@ -284,20 +284,126 @@ export default function AdminEditOrderItems() {
         }, 0);
     }, [editRows]);
 
+    // --- Fetch drivers and merge with vehicles ---
+    async function fetchDrivers() {
+        try {
+            console.log("[API Request] Fetching drivers from:", `${API_HOST}/api/v2/drivers/`);
+            // Using v2 drivers endpoint with auth
+            const resp = await fetch(`${API_HOST}/api/v2/drivers/`, {
+                method: 'GET',
+                headers: {
+                    'accept': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                }
+            });
+            
+            console.log("[API Response] Drivers Status:", resp.status);
+            const data = await resp.json();
+            console.log("[API Response] Drivers Data:", {
+                url: `${API_HOST}/api/v2/drivers/`,
+                status: resp.status,
+                headers: Object.fromEntries(resp.headers.entries()),
+                data: data
+            });
+            
+            // Handle nested response structure
+            const driversData = data?.data?.drivers || [];
+            console.log("[API Processed] Extracted drivers:", driversData);
+            
+            setDrivers(driversData);
+            return driversData;
+        } catch (err) {
+            console.error("[fetchDrivers] Error:", err);
+            setDrivers([]);
+            return [];
+        }
+    }
+
     // --- Fetch vehicles ---
     async function fetchVehicles() {
         setLoadingVehicles(true);
         try {
-            // Use the same endpoint as other vehicle components
-            const data = await apiRequest("/vehicles/?me_only=true");
-            setVehicles(Array.isArray(data) ? data : []);
+            console.log("[API Request] Starting vehicle and driver fetch...");
+            
+            // Get drivers first since this seems to work
+            const driversData = await fetchDrivers() || [];
+            console.log("[API Debug] Fetched drivers:", driversData);
+
+            // Try fetching vehicles using apiRequest
+            const vehiclesResponse = await apiRequest("/vehicles");
+            console.log("[API Debug] Raw vehicles response:", vehiclesResponse);
+            
+            // Handle various response formats and ensure we have an array
+            let vehicles = [];
+            if (Array.isArray(vehiclesResponse)) {
+                vehicles = vehiclesResponse;
+            } else if (vehiclesResponse?.data?.vehicles) {
+                vehicles = vehiclesResponse.data.vehicles;
+            } else if (vehiclesResponse?.data && Array.isArray(vehiclesResponse.data)) {
+                vehicles = vehiclesResponse.data;
+            }
+            
+            // Safety check and logging
+            if (!Array.isArray(vehicles)) {
+                console.warn("[API Warning] Vehicles data is not an array:", vehicles);
+                vehicles = [];
+            }
+            
+            console.log("[API Debug] Extracted vehicles array:", vehicles);
+            
+            if (vehicles.length === 0) {
+                console.log("[API Info] No vehicles found");
+                setVehicles([]);
+                return;
+            }
+            
+            // Map vehicles with driver data and ensure all required fields
+            const vehiclesWithDrivers = vehicles.map(vehicle => {
+                if (!vehicle) return null;
+                
+                const vehicleDriverId = vehicle.driver_id;
+                // Match driver ID correctly from driversData
+                const driver = driversData.find(d => 
+                    d && vehicleDriverId && 
+                    String(d.id) === String(vehicleDriverId)
+                );
+                
+                return {
+                    ...vehicle,
+                    id: vehicle.id || vehicle._id || Math.random().toString(),
+                    vehicle_number: vehicle.vehicle_number || vehicle.number || 'No Number',
+                    driver_id: vehicleDriverId,
+                    capacity_weight: vehicle.capacity_weight || vehicle.capacity || 0,
+                    capacity_unit: vehicle.capacity_unit || vehicle.unit || 'units',
+                    driverDetails: driver ? {
+                        id: driver.id,
+                        name: driver.name || driver.driver_name || 'No Name',
+                        mobile: driver.mobile || driver.phone || 'No Mobile'
+                    } : null,
+                    status: vehicle.status || 'active'
+                };
+            })
+            .filter(v => v !== null); // Remove any null entries
+            
+            console.log("[API Debug] Final mapped vehicles:", vehiclesWithDrivers);
+            setVehicles(vehiclesWithDrivers);
+            
         } catch (err) {
-            console.error("fetch vehicles error", err);
-            // handle 404 specifically (show empty set instead of crash)
+            console.error("[API Error] fetchVehicles error:", err);
+            // More detailed error logging
+            console.error("[API Error] Error details:", {
+                message: err.message,
+                status: err.status,
+                response: err.response,
+                stack: err.stack
+            });
+            
             if (err.status === 404) {
-                setVehicles([]); // no vehicles found
+                console.log("[API Info] No vehicles found (404)");
+                setVehicles([]); 
             } else {
-                // Show empty set on any error
+                console.error("[API Error] Unexpected error:", err);
+                toast("Could not load vehicles. Please try again later.", "error");
                 setVehicles([]);
             }
         } finally {
@@ -479,48 +585,57 @@ export default function AdminEditOrderItems() {
         }
     }
 
-    // --- Confirm order with vehicle (PATCH vehicle then PATCH order with hardcoded status/notes) ---
+    // --- Confirm order with vehicle using V2 API ---
     async function confirmOrderWithVehicle() {
         if (!order || !selectedVehicle) return;
 
         try {
             setConfirming(true);
 
-            // 1) PATCH vehicle endpoint (expects raw vehicle id in body).
-            await apiRequest(`/new-orders/${order.id}/vehicle`, {
-                method: "PATCH",
-                body: Number(selectedVehicle.id),
-            });
-
-            // 2) Now also PATCH the order to set status: "confirmed" and notes: "ok"
-            // Build items payload from editRows (match server shape)
+            // Prepare the items payload
             const itemsPayload = (Array.isArray(editRows) ? editRows : []).map(r => ({
                 product_id: Number(r.product_id),
                 qty: Number(r.qty),
                 unit_price: Number(r.unit_price),
-                // if the server expects per-item notes, include it; else remove this line
-                notes: r.notes ?? "ok",
+                subtotal: Number(r.qty) * Number(r.unit_price),
+                notes: r.notes ?? ""
             }));
 
+            // Single PUT request to update order with all details
             const orderPayload = {
                 items: itemsPayload,
                 shipping_address: order.shipping_address ?? "",
-                // Preserve existing status and notes instead of hardcoding
-                notes: order.notes ?? "ok",
-                status: order.status ?? "confirmed",
+                notes: confirmNotes || order.notes || "Stock replenishment request",
+                status: "Confirm", // Using "Confirm" as per the API example
+                vehicle_id: selectedVehicle.id,
+                verified: false
             };
 
-            const res = await apiRequest(`/new-orders/${order.id}`, {
-                method: "PATCH",
-                body: orderPayload,
+            // Use V2 API endpoint with PUT method
+            const baseUrl = 'https://be.haldiram.knocknockindia.com/api';
+            const res = await fetch(`${baseUrl}/v2/orders/${order.id}`, {
+                method: 'PUT',
+                headers: {
+                    'accept': 'application/json',
+                    'Authorization': `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(orderPayload)
             });
 
-            toast(`Order ${order.id} updated successfully`, "success");
-            // optionally refresh order or navigate back
+            if (!res.ok) {
+                const errorData = await res.json();
+                throw new Error(errorData.detail || 'Failed to update order');
+            }
+
+            const updatedOrder = await res.json();
+            console.log('Order updated successfully:', updatedOrder);
+
+            toast(`Order ${order.id} updated with vehicle ${selectedVehicle.vehicle_number}`, "success");
             navigate(-1);
         } catch (err) {
             console.error("confirm order error", err);
-            toast(err?.message || "Failed to confirm order", "error");
+            toast(err?.message || "Failed to update order", "error");
         } finally {
             setConfirming(false);
         }
@@ -603,7 +718,7 @@ if (!order) {
             </button>
             <div>
               <h1 className="text-3xl font-bold text-gray-900 mb-2 dark:text-white">
-                Edit Order #{order.id}
+                Edit Order M #{order.id}
               </h1>
               <div className="flex items-center gap-6 text-sm text-gray-500 dark:text-gray-400">
                 <div className="flex items-center gap-2">
@@ -929,10 +1044,20 @@ if (!order) {
                             <div>
                               <h4 className="font-semibold text-gray-900 dark:text-white">{vehicle.vehicle_number}</h4>
                               <div className="flex items-center gap-3 text-sm text-gray-600 dark:text-gray-400">
-                                <div className="flex items-center gap-1">
-                                  <FiPhone className="w-3 h-3" />
-                                  {vehicle.driver_mobile}
-                                </div>
+                                {vehicle.driverDetails ? (
+                                  <>
+                                    <div className="flex items-center gap-1">
+                                      <FiUser className="w-3 h-3" />
+                                      {vehicle.driverDetails.name || "No Name"}
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                      <FiPhone className="w-3 h-3" />
+                                      {vehicle.driverDetails.mobile || "No Mobile"}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="text-yellow-600 dark:text-yellow-400">No driver assigned</div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -950,6 +1075,11 @@ if (!order) {
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                               </svg>
                               <span className="font-medium">Selected for delivery</span>
+                              {vehicle.driverDetails && (
+                                <span className="text-sm ml-2">
+                                  (Driver: {vehicle.driverDetails.name})
+                                </span>
+                              )}
                             </div>
                           </div>
                         )}
